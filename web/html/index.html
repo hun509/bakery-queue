@@ -32,6 +32,14 @@
   </section>
 
   <section>
+    <h2>📺 현황판 <small style="font-weight:normal;font-size:13px;color:#888">10초마다 자동 갱신</small></h2>
+    <div class="board">
+      <div class="col"><h3>준비 중</h3><div id="bWaiting" class="nums"></div><div id="bWaitTotal" class="sub-t"></div></div>
+      <div class="col ready"><h3>🔔 준비 완료 (수령하세요)</h3><div id="bCalled" class="nums"></div></div>
+    </div>
+  </section>
+
+  <section>
     <h2>내 대기 상태 조회</h2>
     <div class="row"><input id="qNo" placeholder="대기번호" inputmode="numeric"><button onclick="lookup()">조회</button></div>
     <div id="statusBox"></div>
@@ -95,18 +103,22 @@ async function cancelMine(no) {
     alertBox = d.message; await lookup(); loadBreads();
   } catch (e) { show($('cMsg'), e.message, false); }
 }
-let alertBox = '';
+let alertBox = '', lastStatus = null;
 async function lookup() {
   const no = $('qNo').value.trim();
   if (!no) return;
   if (document.activeElement && document.activeElement.id === 'cPin') return;  // PIN 입력 중에는 갱신하지 않음
   try {
     const d = await api('/api/tickets/' + encodeURIComponent(no));
+    document.title = d.status === 'called' ? '🔔 호출되었습니다 - 빵집 대기·예약' : '빵집 대기·예약 (손님)';
+    if (d.status === 'called' && lastStatus === 'waiting' && navigator.vibrate) navigator.vibrate([300, 100, 300]);
+    lastStatus = d.status;
     $('statusBox').innerHTML = `
       ${alertBox ? `<div class="msg ok">${esc(alertBox)}</div>` : ''}
       <div class="big">${d.ticket_no}번 · <span class="st-${d.status}">${d.status_ko}</span></div>
       ${d.status === 'waiting' ? `<div>내 앞의 대기 인원: <b>${d.ahead}</b>명</div>` : ''}
-      ${d.status === 'called' ? '<div><b>매장 카운터로 와서 빵을 수령하세요!</b></div>' : ''}
+      ${d.status === 'called' ? '<div class="callout">🔔 호출되었습니다! 매장 카운터로 와서 빵을 수령하세요.</div>' : ''}
+      ${d.status === 'done' ? '<div>수령이 완료되었습니다. 이용해주셔서 감사합니다!</div>' : ''}
       <div>예약: ${d.items.map(i => esc(i.name) + ' ' + i.qty + '개').join(', ')} (합계 ${d.total.toLocaleString()}원 · ${d.paid ? '결제 완료' : '미결제'})</div>
       ${d.status === 'cancelled' ? '<div>취소된 예약입니다.</div>' : ''}
       ${(d.status === 'waiting' || d.status === 'called') ? `<div class="row"><input id="cPin" type="password" maxlength="4" placeholder="PIN 4자리" inputmode="numeric">
@@ -114,10 +126,20 @@ async function lookup() {
       <div style="font-size:12px;color:#888">등록일 ${d.date} · 10초마다 자동 갱신</div>`;
   } catch (e) { $('statusBox').innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
 }
+async function loadBoard() {
+  try {
+    const d = await api('/api/board');
+    const mine = +($('qNo').value || 0);
+    const chip = n => `<span class="num ${n === mine ? 'mine' : ''}">${n}</span>`;
+    $('bWaiting').innerHTML = d.waiting.map(chip).join('') || '<span class="sub-t">대기 없음</span>';
+    $('bWaitTotal').textContent = d.waiting_total > d.waiting.length ? `외 ${d.waiting_total - d.waiting.length}명 대기 중` : '';
+    $('bCalled').innerHTML = d.called.map(chip).join('') || '<span class="sub-t">없음</span>';
+  } catch (e) {}
+}
 const saved = localStorage.getItem('myTicket');
 if (saved) { $('qNo').value = saved; lookup(); }
-loadBreads();
-setInterval(() => { const a = document.activeElement; if (!(a && a.dataset && a.dataset.bid)) loadBreads(); lookup(); }, 10000);
+loadBreads(); loadBoard();
+setInterval(() => { loadBoard(); const a = document.activeElement; if (!(a && a.dataset && a.dataset.bid)) loadBreads(); lookup(); }, 10000);
 </script>
 </body>
 </html>

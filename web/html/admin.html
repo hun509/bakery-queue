@@ -37,6 +37,7 @@
 
     <section>
       <h2>대기열 관리 (오늘 · 모바일 + 현장 통합) <button class="sub" onclick="loadQueue()">새로고침</button></h2>
+      <div class="row" id="qSummary"></div>
       <div class="row"><label><input type="checkbox" id="hideDone" onchange="loadQueue()"> 수령 완료·취소 숨기기</label></div>
       <table><thead><tr><th>번호</th><th>경로</th><th>손님</th><th>예약 내역</th><th>결제</th><th>등록</th><th>상태</th><th>변경</th></tr></thead><tbody id="queueRows"></tbody></table>
       <div class="msg" id="queueMsg"></div>
@@ -148,6 +149,8 @@ async function registerOnsite() {
 const NEXT = { waiting: ['called', '호출'], called: ['done', '수령 완료'] };
 async function loadQueue() {
   const rows = await api('/api/admin/queue');
+  const cnt = s => rows.filter(r => r.status === s).length;
+  $('qSummary').innerHTML = `<span class="tag">대기 <b>${cnt('waiting')}</b>명</span><span class="tag">호출 <b>${cnt('called')}</b>명</span><span class="tag">수령 완료 <b>${cnt('done')}</b>명</span><span class="tag">취소 <b>${cnt('cancelled')}</b>건</span>`;
   const list = $('hideDone').checked ? rows.filter(r => r.status !== 'done' && r.status !== 'cancelled') : rows;
   $('queueRows').innerHTML = list.map(r => `<tr>
     <td><b>${r.ticket_no}</b></td>
@@ -189,7 +192,14 @@ async function loadReport() {
 function refreshAll() { loadBreads(); loadQueue(); }
 $('rDate').value = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 api('/api/admin/me').then(d => setLogged(d.admin));
-setInterval(() => { if (!$('adminArea').classList.contains('hidden') && !typing()) refreshAll(); }, 5000);
+// 자동 갱신(5초): 빵 표에 입력 중인 값이나 선택한 사진 파일이 있으면 빵 표는 건드리지 않음 (선택한 파일이 지워지는 문제 방지)
+const breadBusy = () => [...document.querySelectorAll('#breadRows input')].some(i => i.type === 'file' ? i.files.length > 0 : (i.id.startsWith('prod') && i.value !== ''))
+  || [...document.querySelectorAll('#breadRows input[id^=nm]')].some(i => i.value !== (breads.find(b => 'nm' + b.id === i.id) || {}).name);
+setInterval(() => {
+  if ($('adminArea').classList.contains('hidden') || typing()) return;
+  loadQueue();
+  if (!breadBusy()) loadBreads();
+}, 5000);
 </script>
 </body>
 </html>

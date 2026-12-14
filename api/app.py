@@ -248,6 +248,21 @@ def list_breads():
     return jsonify([bread_json(b) for b in rows])
 
 
+@app.get("/api/board")
+def board():
+    """손님용 현황판: 준비 중(대기) 앞쪽 번호 몇 개 + 호출(준비 완료)된 번호."""
+    conn = get_db()
+    with conn.cursor() as cur:
+        cur.execute("""SELECT id FROM tickets WHERE biz_date=%s AND status='waiting' ORDER BY id LIMIT 8""", (today(),))
+        waiting = [r["id"] for r in cur.fetchall()]
+        cur.execute("""SELECT COUNT(*) AS c FROM tickets WHERE biz_date=%s AND status='waiting'""", (today(),))
+        total = cur.fetchone()["c"]
+        cur.execute("""SELECT id FROM tickets WHERE biz_date=%s AND status='called' ORDER BY updated_at DESC""", (today(),))
+        called = [r["id"] for r in cur.fetchall()]
+    conn.close()
+    return jsonify({"waiting": waiting, "waiting_total": total, "called": called})
+
+
 @app.post("/api/tickets")
 def register_mobile():
     return create_ticket("mobile", request.get_json(force=True, silent=True) or {})
@@ -604,7 +619,8 @@ def report():
         rows = [r for r in cur.fetchall() if r["active"] or r["produced"] or r["reserved"] or r["cancelled"]]  # 삭제된 빵은 그날 기록이 있을 때만
         breads = [{"name": r["name"], "produced": int(r["produced"]), "reserved": int(r["reserved"]),
                    "sales": int(r["sales"]), "cancelled": int(r["cancelled"])} for r in rows]
-        cur.execute("SELECT id, source, name, status, paid FROM tickets WHERE biz_date=%s ORDER BY id", (date,))
+        cur.execute("""SELECT id, source, name, status, paid, created_at, updated_at
+                       FROM tickets WHERE biz_date=%s ORDER BY id""", (date,))
         rows = cur.fetchall()
         items = load_items(cur, [r["id"] for r in rows])
     conn.close()

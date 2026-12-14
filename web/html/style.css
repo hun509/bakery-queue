@@ -30,3 +30,16 @@ th,td{border-bottom:1px solid #eee;padding:8px 6px;text-align:left}
 .st-waiting{color:#b45309;font-weight:bold}.st-called{color:#1d4ed8;font-weight:bold}.st-done{color:#15803d}
 .hidden{display:none}
 .st-cancelled{color:#888;text-decoration:line-through}
+section{overflow-x:auto}
+.callout{background:#1d4ed8;color:#fff;font-size:20px;font-weight:bold;padding:14px;border-radius:10px;margin:8px 0;animation:blink 1s ease-in-out infinite alternate}
+@keyframes blink{from{opacity:1}to{opacity:.6}}
+.row .tag{font-size:14px;padding:4px 10px}
+.board{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.board .col{background:#faf3e8;border-radius:10px;padding:12px}
+.board .col.ready{background:#e3ecff}
+.board h3{margin:0 0 8px;font-size:16px}
+.nums{display:flex;flex-wrap:wrap;gap:8px}
+.num{font-size:26px;font-weight:bold;background:#fff;border-radius:8px;padding:6px 14px;min-width:56px;text-align:center}
+.ready .num{color:#1d4ed8}
+.num.mine{outline:3px solid #e67e22}
+.sub-t{font-size:13px;color:#888;margin-top:6px}
