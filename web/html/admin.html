@@ -17,9 +17,14 @@
 
   <div id="adminArea" class="hidden">
     <section>
-      <h2>빵별 생산 수량 등록 (이번 회차)</h2>
-      <table><thead><tr><th>빵</th><th>가격</th><th>남은 수량</th><th>이번 회차 생산 수량</th></tr></thead><tbody id="breadRows"></tbody></table>
+      <h2>빵 관리 · 회차 생산 수량</h2>
+      <div style="font-size:13px;color:#7a5a3a;margin-bottom:8px">등록: 남은 수량을 입력값으로 <b>덮어쓰기</b> · 추가: 남은 수량에 <b>더하기</b> · 가격은 수정할 수 없으며, 바꾸려면 삭제 후 새로 추가하세요.</div>
+      <table><thead><tr><th>사진</th><th>빵 이름</th><th>가격</th><th>남은 수량</th><th>회차 생산 수량</th><th>사진 변경 / 삭제</th></tr></thead><tbody id="breadRows"></tbody></table>
       <div class="msg" id="prodMsg"></div>
+      <h3>새 빵 추가</h3>
+      <div class="row"><input id="nbName" placeholder="빵 이름"><input id="nbPrice" type="number" min="100" placeholder="가격(원)" style="width:110px">
+        <input id="nbImg" type="file" accept="image/*"><button onclick="addBread()">빵 추가</button></div>
+      <div class="msg" id="addMsg"></div>
     </section>
 
     <section>
@@ -32,7 +37,7 @@
 
     <section>
       <h2>대기열 관리 (오늘 · 모바일 + 현장 통합) <button class="sub" onclick="loadQueue()">새로고침</button></h2>
-      <div class="row"><label><input type="checkbox" id="hideDone" onchange="loadQueue()"> 수령 완료 숨기기</label></div>
+      <div class="row"><label><input type="checkbox" id="hideDone" onchange="loadQueue()"> 수령 완료·취소 숨기기</label></div>
       <table><thead><tr><th>번호</th><th>경로</th><th>손님</th><th>예약 내역</th><th>결제</th><th>등록</th><th>상태</th><th>변경</th></tr></thead><tbody id="queueRows"></tbody></table>
       <div class="msg" id="queueMsg"></div>
     </section>
@@ -71,11 +76,15 @@ async function logout() { await api('/api/admin/logout', { method: 'POST' }); se
 const typing = () => document.activeElement && document.activeElement.tagName === 'INPUT';
 
 async function loadBreads() {
-  breads = await api('/api/breads');
+  breads = await api('/api/admin/breads');
   $('breadRows').innerHTML = breads.map(b => `<tr>
-    <td>${esc(b.name)}</td><td>${b.price.toLocaleString()}원</td>
+    <td>${b.image_url ? `<img src="${esc(b.image_url)}" style="width:48px;height:48px;object-fit:cover;border-radius:6px" onerror="this.outerHTML='🍞'">` : '🍞'}</td>
+    <td><input id="nm${b.id}" value="${esc(b.name)}" style="width:110px"> <button class="sub" onclick="rename(${b.id})">이름 수정</button></td>
+    <td>${b.price.toLocaleString()}원</td>
     <td>${b.sold_out ? '<span class="soldout">품절 (0)</span>' : '<b>' + b.remaining + '</b>개'}</td>
-    <td><input type="number" min="1" id="prod${b.id}" placeholder="수량"> <button onclick="produce(${b.id})">등록</button></td></tr>`).join('');
+    <td><input type="number" min="0" id="prod${b.id}" placeholder="수량"> <button onclick="produce(${b.id},'set')">등록</button> <button onclick="produce(${b.id},'add')">추가(+)</button></td>
+    <td><input type="file" accept="image/*" id="img${b.id}" style="width:170px"> <button class="sub" onclick="uploadImg(${b.id})">사진 변경</button>
+      <button class="sub" style="color:#a12020" onclick="delBread(${b.id})">삭제</button></td></tr>`).join('');
   const prev = {};
   document.querySelectorAll('[data-obid]').forEach(i => prev[i.dataset.obid] = i.value);
   $('onsiteItems').innerHTML = breads.map(b => `<label>${esc(b.name)}${b.sold_out ? '(품절)' : '(' + b.remaining + ')'}
@@ -85,11 +94,47 @@ async function loadBreads() {
 function onsitePicked() { return [...document.querySelectorAll('[data-obid]')].map(i => ({ bread_id: +i.dataset.obid, qty: +i.value || 0 })).filter(i => i.qty > 0); }
 function calcOnsite() { $('oSum').textContent = onsitePicked().reduce((s, i) => s + i.qty * breads.find(b => b.id === i.bread_id).price, 0).toLocaleString(); }
 
-async function produce(id) {
+async function produce(id, mode) {
   try {
-    const b = await api(`/api/admin/breads/${id}/produce`, { method: 'POST', body: JSON.stringify({ qty: $('prod' + id).value }) });
-    show($('prodMsg'), `${b.name} 생산 등록 완료 → 남은 수량 ${b.remaining}개`, true); loadBreads();
+    const b = await api(`/api/admin/breads/${id}/produce`, { method: 'POST', body: JSON.stringify({ qty: $('prod' + id).value, mode }) });
+    show($('prodMsg'), `${b.name} ${mode === 'set' ? '수량 등록(덮어쓰기)' : '수량 추가'} 완료 → 남은 수량 ${b.remaining}개`, true); loadBreads();
   } catch (e) { show($('prodMsg'), e.message, false); }
+}
+async function rename(id) {
+  try {
+    const b = await api(`/api/admin/breads/${id}`, { method: 'PATCH', body: JSON.stringify({ name: $('nm' + id).value }) });
+    show($('prodMsg'), `이름을 "${b.name}"(으)로 수정했습니다`, true); loadBreads();
+  } catch (e) { show($('prodMsg'), e.message, false); }
+}
+async function delBread(id) {
+  const b = breads.find(x => x.id === id);
+  if (!confirm(`${b.name}을(를) 삭제할까요? 손님 화면에서 사라지고 남은 수량은 0이 됩니다. (지난 예약 내역은 보존)`)) return;
+  try { const d = await api(`/api/admin/breads/${id}`, { method: 'DELETE' }); show($('prodMsg'), d.message, true); loadBreads(); }
+  catch (e) { show($('prodMsg'), e.message, false); }
+}
+async function upload(url, fd) {
+  const r = await fetch(url, { method: 'POST', body: fd });
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401) setLogged(false);
+  if (!r.ok) throw new Error(d.error || (r.status === 413 ? '파일이 너무 큽니다 (최대 10MB)' : '오류 ' + r.status));
+  return d;
+}
+async function uploadImg(id) {
+  const f = $('img' + id).files[0];
+  if (!f) return show($('prodMsg'), '사진 파일을 선택하세요', false);
+  const fd = new FormData(); fd.append('image', f);
+  try { const b = await upload(`/api/admin/breads/${id}/image`, fd); show($('prodMsg'), `${b.name} 사진을 변경했습니다`, true); loadBreads(); }
+  catch (e) { show($('prodMsg'), e.message, false); }
+}
+async function addBread() {
+  const fd = new FormData();
+  fd.append('name', $('nbName').value); fd.append('price', $('nbPrice').value);
+  if ($('nbImg').files[0]) fd.append('image', $('nbImg').files[0]);
+  try {
+    const b = await upload('/api/admin/breads', fd);
+    show($('addMsg'), `${b.name}(${b.price.toLocaleString()}원)을 추가했습니다. 생산 수량을 등록하면 손님 화면에서 예약할 수 있습니다.`, true);
+    $('nbName').value = ''; $('nbPrice').value = ''; $('nbImg').value = ''; loadBreads();
+  } catch (e) { show($('addMsg'), e.message, false); }
 }
 async function registerOnsite() {
   try {
@@ -103,7 +148,7 @@ async function registerOnsite() {
 const NEXT = { waiting: ['called', '호출'], called: ['done', '수령 완료'] };
 async function loadQueue() {
   const rows = await api('/api/admin/queue');
-  const list = $('hideDone').checked ? rows.filter(r => r.status !== 'done') : rows;
+  const list = $('hideDone').checked ? rows.filter(r => r.status !== 'done' && r.status !== 'cancelled') : rows;
   $('queueRows').innerHTML = list.map(r => `<tr>
     <td><b>${r.ticket_no}</b></td>
     <td><span class="tag ${r.source}">${r.source === 'mobile' ? '모바일' : '현장'}</span></td>
@@ -112,8 +157,14 @@ async function loadQueue() {
     <td>${r.paid ? '완료' : (r.source === 'onsite' ? '현장' : '미결제')}</td>
     <td>${r.created_at}</td>
     <td class="st-${r.status}">${r.status_ko}</td>
-    <td>${NEXT[r.status] ? `<button onclick="setStatus(${r.ticket_no},'${NEXT[r.status][0]}')">${NEXT[r.status][1]}</button>` : '-'}</td></tr>`).join('')
+    <td>${NEXT[r.status] ? `<button onclick="setStatus(${r.ticket_no},'${NEXT[r.status][0]}')">${NEXT[r.status][1]}</button>
+      <button class="sub" onclick="cancelTicket(${r.ticket_no})">취소</button>` : '-'}</td></tr>`).join('')
     || '<tr><td colspan="8">오늘 대기 손님이 없습니다.</td></tr>';
+}
+async function cancelTicket(no) {
+  if (!confirm(`${no}번 예약을 취소할까요? 예약한 빵 수량이 다시 남은 수량으로 돌아갑니다.`)) return;
+  try { const d = await api(`/api/admin/tickets/${no}/cancel`, { method: 'POST' }); show($('queueMsg'), `${no}번: ${d.message}`, true); loadQueue(); loadBreads(); }
+  catch (e) { show($('queueMsg'), e.message, false); loadQueue(); }
 }
 async function setStatus(no, st) {
   try { await api(`/api/admin/tickets/${no}/status`, { method: 'POST', body: JSON.stringify({ status: st }) }); $('queueMsg').className = 'msg'; loadQueue(); }
@@ -125,10 +176,10 @@ async function loadReport() {
     const tot = d.breads.reduce((s, b) => s + b.sales, 0);
     $('report').innerHTML = `
       <h3>${d.date} 빵별 예약 수량</h3>
-      <table><thead><tr><th>빵</th><th>생산 수량</th><th>예약 수량</th><th>예약 금액</th></tr></thead><tbody>
-      ${d.breads.map(b => `<tr><td>${esc(b.name)}</td><td>${b.produced}</td><td><b>${b.reserved}</b></td><td>${b.sales.toLocaleString()}원</td></tr>`).join('')}
-      <tr><td colspan="3"><b>합계</b></td><td><b>${tot.toLocaleString()}원</b></td></tr></tbody></table>
-      <h3>대기번호별 최종 상태 (총 ${d.tickets.length}건 · 대기 ${d.summary.waiting} / 호출 ${d.summary.called} / 수령 완료 ${d.summary.done})</h3>
+      <table><thead><tr><th>빵</th><th>예약 수량</th><th>취소 수량</th><th>예약 금액 (예약 당시 가격)</th></tr></thead><tbody>
+      ${d.breads.map(b => `<tr><td>${esc(b.name)}</td><td><b>${b.reserved}</b></td><td>${b.cancelled}</td><td>${b.sales.toLocaleString()}원</td></tr>`).join('')}
+      <tr><td colspan="3"><b>합계 (취소 제외)</b></td><td><b>${tot.toLocaleString()}원</b></td></tr></tbody></table>
+      <h3>대기번호별 최종 상태 (총 ${d.tickets.length}건 · 대기 ${d.summary.waiting} / 호출 ${d.summary.called} / 수령 완료 ${d.summary.done} / 취소 ${d.summary.cancelled})</h3>
       <table><thead><tr><th>번호</th><th>경로</th><th>예약 내역</th><th>결제</th><th>최종 상태</th></tr></thead><tbody>
       ${d.tickets.map(t => `<tr><td>${t.ticket_no}</td><td>${t.source === 'mobile' ? '모바일' : '현장'}</td>
         <td>${t.items.map(i => esc(i.name) + ' ' + i.qty).join(', ')}</td><td>${t.paid ? '완료' : (t.source === 'onsite' ? '현장' : '미결제')}</td>

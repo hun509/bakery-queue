@@ -74,7 +74,7 @@ async function register() {
   try {
     const d = await api('/api/tickets', { method: 'POST', body: JSON.stringify({ phone: $('phone').value, pin: $('pin').value, items: picked() }) });
     show($('regMsg'), `등록 완료! 대기번호는 ${d.ticket_no}번입니다.`, true);
-    localStorage.setItem('myTicket', d.ticket_no);
+    localStorage.setItem('myTicket', d.ticket_no); alertBox = '';
     $('qNo').value = d.ticket_no;
     $('payNo').textContent = d.ticket_no; $('payTotal').textContent = d.total.toLocaleString();
     $('paySec').classList.remove('hidden'); $('payMsg').className = 'msg';
@@ -88,23 +88,36 @@ async function pay() {
     show($('payMsg'), d.message, true); lookup();
   } catch (e) { show($('payMsg'), e.message, false); }
 }
+async function cancelMine(no) {
+  if (!confirm(no + '번 예약을 취소할까요?')) return;
+  try {
+    const d = await api(`/api/tickets/${no}/cancel`, { method: 'POST', body: JSON.stringify({ pin: $('cPin').value }) });
+    alertBox = d.message; await lookup(); loadBreads();
+  } catch (e) { show($('cMsg'), e.message, false); }
+}
+let alertBox = '';
 async function lookup() {
   const no = $('qNo').value.trim();
   if (!no) return;
+  if (document.activeElement && document.activeElement.id === 'cPin') return;  // PIN 입력 중에는 갱신하지 않음
   try {
     const d = await api('/api/tickets/' + encodeURIComponent(no));
     $('statusBox').innerHTML = `
+      ${alertBox ? `<div class="msg ok">${esc(alertBox)}</div>` : ''}
       <div class="big">${d.ticket_no}번 · <span class="st-${d.status}">${d.status_ko}</span></div>
       ${d.status === 'waiting' ? `<div>내 앞의 대기 인원: <b>${d.ahead}</b>명</div>` : ''}
       ${d.status === 'called' ? '<div><b>매장 카운터로 와서 빵을 수령하세요!</b></div>' : ''}
       <div>예약: ${d.items.map(i => esc(i.name) + ' ' + i.qty + '개').join(', ')} (합계 ${d.total.toLocaleString()}원 · ${d.paid ? '결제 완료' : '미결제'})</div>
+      ${d.status === 'cancelled' ? '<div>취소된 예약입니다.</div>' : ''}
+      ${(d.status === 'waiting' || d.status === 'called') ? `<div class="row"><input id="cPin" type="password" maxlength="4" placeholder="PIN 4자리" inputmode="numeric">
+        <button class="sub" onclick="cancelMine(${d.ticket_no})">예약 취소</button></div><div class="msg" id="cMsg"></div>` : ''}
       <div style="font-size:12px;color:#888">등록일 ${d.date} · 10초마다 자동 갱신</div>`;
   } catch (e) { $('statusBox').innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
 }
 const saved = localStorage.getItem('myTicket');
 if (saved) { $('qNo').value = saved; lookup(); }
 loadBreads();
-setInterval(() => { loadBreads(); lookup(); }, 10000);
+setInterval(() => { const a = document.activeElement; if (!(a && a.dataset && a.dataset.bid)) loadBreads(); lookup(); }, 10000);
 </script>
 </body>
 </html>

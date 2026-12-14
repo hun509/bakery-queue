@@ -1,6 +1,8 @@
 """빵집 대기·예약 서비스 API (Flask + MySQL)"""
 import os
+import re
 import time
+import uuid
 from datetime import datetime, timezone, timedelta
 from functools import wraps
 
@@ -9,16 +11,21 @@ from flask import Flask, jsonify, request, session
 from werkzeug.security import generate_password_hash, check_password_hash
 
 KST = timezone(timedelta(hours=9))
-STATUSES = ["waiting", "called", "done"]  # 대기 → 호출 → 수령 완료
-STATUS_KO = {"waiting": "대기", "called": "호출", "done": "수령 완료"}
+STATUSES = ["waiting", "called", "done"]  # 대기 → 호출 → 수령 완료 (취소는 별도)
+STATUS_KO = {"waiting": "대기", "called": "호출", "done": "수령 완료", "cancelled": "취소"}
+ALLOWED_IMG = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "webp": "image/webp", "gif": "image/gif"}
 
 app = Flask(__name__)
 app.json.ensure_ascii = False
+app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024  # 이미지 업로드 최대 10MB
 app.secret_key = os.environ.get("SECRET_KEY", "dev-secret-change-me")
 
 ADMIN_ID = os.environ.get("ADMIN_ID", "admin")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "1234")
 S3_BASE_URL = os.environ.get("S3_BASE_URL", "").rstrip("/")
+# 예: https://버킷.s3.ap-southeast-2.amazonaws.com/images → 버킷, 리전, 경로(images)
+_m = re.match(r"https://([^.]+)\.s3[.-]([a-z0-9-]+)\.amazonaws\.com/?(.*)$", S3_BASE_URL)
+S3_BUCKET, S3_REGION, S3_PREFIX = (_m.group(1), _m.group(2), _m.group(3).strip("/")) if _m else (None, None, "")
 
 SEED_BREADS = [
     ("소보로빵", 2000, "bread1.jpg"),
@@ -63,11 +70,13 @@ def init_db():
             price INT NOT NULL,
             image_file VARCHAR(200),
             remaining INT NOT NULL DEFAULT 0,
+            active TINYINT(1) NOT NULL DEFAULT 1,
             CHECK (remaining >= 0))""")
         cur.execute("""CREATE TABLE IF NOT EXISTS productions (
             id INT AUTO_INCREMENT PRIMARY KEY,
             bread_id INT NOT NULL,
             qty INT NOT NULL,
+            mode ENUM('set','add') NOT NULL DEFAULT 'add',
             biz_date DATE NOT NULL,
             created_at DATETIME NOT NULL,
             FOREIGN KEY (bread_id) REFERENCES breads(id))""")
@@ -77,7 +86,7 @@ def init_db():
             name VARCHAR(50),
             phone VARCHAR(20),
             pin_hash VARCHAR(255),
-            status ENUM('waiting','called','done') NOT NULL DEFAULT 'waiting',
+            status ENUM('waiting','called','done','cancelled') NOT NULL DEFAULT 'waiting',
             paid TINYINT(1) NOT NULL DEFAULT 0,
             biz_date DATE NOT NULL,
             created_at DATETIME NOT NULL,
@@ -88,8 +97,10 @@ def init_db():
             ticket_id INT NOT NULL,
             bread_id INT NOT NULL,
             qty INT NOT NULL,
+            unit_price INT NOT NULL DEFAULT 0,
             FOREIGN KEY (ticket_id) REFERENCES tickets(id),
             FOREIGN KEY (bread_id) REFERENCES breads(id))""")
+        migrate(cur)
         cur.execute("SELECT COUNT(*) AS c FROM breads")
         if cur.fetchone()["c"] == 0:
             cur.executemany(
@@ -97,6 +108,23 @@ def init_db():
                 SEED_BREADS)
     conn.commit()
     conn.close()
+
+
+def migrate(cur):
+    """이전 버전으로 만든 DB에 새 컬럼 추가 (데이터는 그대로 유지)."""
+    def has_col(table, col):
+        cur.execute("""SELECT COUNT(*) AS c FROM information_schema.COLUMNS
+                       WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=%s AND COLUMN_NAME=%s""", (table, col))
+        return cur.fetchone()["c"] > 0
+    if not has_col("breads", "active"):
+        cur.execute("ALTER TABLE breads ADD COLUMN active TINYINT(1) NOT NULL DEFAULT 1")
+    if not has_col("productions", "mode"):
+        cur.execute("ALTER TABLE productions ADD COLUMN mode ENUM('set','add') NOT NULL DEFAULT 'add'")
+    if not has_col("reservations", "unit_price"):
+        cur.execute("ALTER TABLE reservations ADD COLUMN unit_price INT NOT NULL DEFAULT 0")
+        cur.execute("""UPDATE reservations r JOIN breads b ON b.id=r.bread_id SET r.unit_price=b.price""")
+    cur.execute("""ALTER TABLE tickets MODIFY status ENUM('waiting','called','done','cancelled')
+                   NOT NULL DEFAULT 'waiting'""")
 
 
 def err(msg, code=400):
@@ -115,7 +143,7 @@ def admin_required(f):
 def bread_json(b):
     return {
         "id": b["id"], "name": b["name"], "price": b["price"],
-        "remaining": b["remaining"], "sold_out": b["remaining"] <= 0,
+        "remaining": b["remaining"], "sold_out": b["remaining"] <= 0, "active": bool(b["active"]),
         "image_url": f"{S3_BASE_URL}/{b['image_file']}" if S3_BASE_URL and b["image_file"] else None,
     }
 
@@ -124,7 +152,7 @@ def load_items(cur, ticket_ids):
     if not ticket_ids:
         return {}
     marks = ",".join(["%s"] * len(ticket_ids))
-    cur.execute(f"""SELECT r.ticket_id, b.name, b.price, r.qty FROM reservations r
+    cur.execute(f"""SELECT r.ticket_id, b.name, r.unit_price AS price, r.qty FROM reservations r
                    JOIN breads b ON b.id = r.bread_id WHERE r.ticket_id IN ({marks})
                    ORDER BY r.id""", ticket_ids)
     items = {}
@@ -175,13 +203,13 @@ def create_ticket(source, data):
             for i in items:
                 bid, qty = int(i["bread_id"]), int(i["qty"])
                 # 조건부 UPDATE 한 문장으로 차감 → 동시 예약 시에도 음수가 되지 않음
-                cur.execute("UPDATE breads SET remaining = remaining - %s WHERE id=%s AND remaining >= %s",
-                            (qty, bid, qty))
+                cur.execute("""UPDATE breads SET remaining = remaining - %s
+                               WHERE id=%s AND active=1 AND remaining >= %s""", (qty, bid, qty))
                 if cur.rowcount == 0:
-                    cur.execute("SELECT name, remaining FROM breads WHERE id=%s", (bid,))
+                    cur.execute("SELECT name, remaining, active FROM breads WHERE id=%s", (bid,))
                     b = cur.fetchone()
                     conn.rollback()
-                    if not b:
+                    if not b or not b["active"]:
                         return err("존재하지 않는 빵입니다", 404)
                     if b["remaining"] == 0:
                         return err(f"{b['name']}은(는) 품절입니다", 409)
@@ -191,8 +219,10 @@ def create_ticket(source, data):
                            VALUES (%s,%s,%s,%s,%s,%s,%s)""",
                         (source, name, phone or None, pin_hash, today(), now, now))
             ticket_id = cur.lastrowid
-            cur.executemany("INSERT INTO reservations (ticket_id, bread_id, qty) VALUES (%s,%s,%s)",
-                            [(ticket_id, int(i["bread_id"]), int(i["qty"])) for i in items])
+            # 예약 시점의 가격을 함께 저장 → 나중에 가격이 바뀌어도 예약 금액·내역은 그대로
+            cur.executemany("""INSERT INTO reservations (ticket_id, bread_id, qty, unit_price)
+                               SELECT %s, id, %s, price FROM breads WHERE id=%s""",
+                            [(ticket_id, i["qty"], i["bread_id"]) for i in items])
             conn.commit()
             total = 0
             for it in load_items(cur, [ticket_id]).get(ticket_id, []):
@@ -212,7 +242,7 @@ def health():
 def list_breads():
     conn = get_db()
     with conn.cursor() as cur:
-        cur.execute("SELECT * FROM breads ORDER BY id")
+        cur.execute("SELECT * FROM breads WHERE active=1 ORDER BY id")
         rows = cur.fetchall()
     conn.close()
     return jsonify([bread_json(b) for b in rows])
@@ -247,6 +277,41 @@ def ticket_status(no):
     })
 
 
+def cancel_ticket(no, check_pin=None):
+    """예약 취소: 상태를 '취소'로 바꾸고 예약한 빵 수량을 남은 수량에 되돌림."""
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SELECT * FROM tickets WHERE id=%s FOR UPDATE", (no,))
+            t = cur.fetchone()
+            if not t:
+                return err("존재하지 않는 대기번호입니다", 404)
+            if check_pin is not None:
+                if not t["pin_hash"]:
+                    return err("현장 등록 손님은 직원에게 취소를 요청하세요", 403)
+                if not check_password_hash(t["pin_hash"], check_pin):
+                    return err("PIN이 일치하지 않습니다", 403)
+            if t["status"] not in ("waiting", "called"):
+                return err(f"'{STATUS_KO[t['status']]}' 상태는 취소할 수 없습니다", 409)
+            cur.execute("""UPDATE breads b JOIN reservations r ON r.bread_id=b.id
+                           SET b.remaining = b.remaining + r.qty WHERE r.ticket_id=%s""", (no,))
+            cur.execute("UPDATE tickets SET status='cancelled', updated_at=%s WHERE id=%s",
+                        (datetime.now(KST).replace(tzinfo=None), no))
+        conn.commit()
+        msg = "예약이 취소되었습니다"
+        if t["paid"]:
+            msg += " (결제 금액은 환불 처리됩니다 - 모의)"
+        return {"ok": True, "message": msg}
+    finally:
+        conn.close()
+
+
+@app.post("/api/tickets/<int:no>/cancel")
+def cancel_by_customer(no):
+    pin = ((request.get_json(force=True, silent=True) or {}).get("pin") or "").strip()
+    return cancel_ticket(no, check_pin=pin)
+
+
 @app.post("/api/tickets/<int:no>/pay")
 def pay(no):
     """결제 흐름(모의 결제): 실제 PG 연동 없이 PIN 확인 후 결제 완료로 표시."""
@@ -254,7 +319,7 @@ def pay(no):
     conn = get_db()
     try:
         with conn.cursor() as cur:
-            cur.execute("SELECT pin_hash, paid FROM tickets WHERE id=%s", (no,))
+            cur.execute("SELECT pin_hash, paid, status FROM tickets WHERE id=%s", (no,))
             t = cur.fetchone()
             if not t:
                 return err("존재하지 않는 대기번호입니다", 404)
@@ -262,6 +327,8 @@ def pay(no):
                 return err("PIN이 일치하지 않습니다", 403)
             if t["paid"]:
                 return err("이미 결제가 완료되었습니다", 409)
+            if t["status"] == "cancelled":
+                return err("취소된 예약은 결제할 수 없습니다", 409)
             cur.execute("UPDATE tickets SET paid=1 WHERE id=%s", (no,))
         conn.commit()
         return {"ok": True, "message": "결제가 완료되었습니다 (모의 결제)"}
@@ -293,29 +360,170 @@ def admin_me():
 @app.post("/api/admin/breads/<int:bid>/produce")
 @admin_required
 def produce(bid):
-    """이번 회차 생산 수량 등록 → 남은 수량에 더함."""
+    """회차 생산 수량. mode=set: 남은 수량을 입력값으로 덮어쓰기(등록), mode=add: 남은 수량에 더하기(추가)."""
+    d = request.get_json(force=True, silent=True) or {}
+    mode = d.get("mode", "add")
+    if mode not in ("set", "add"):
+        return err("mode는 set 또는 add 입니다")
     try:
-        qty = int((request.get_json(force=True, silent=True) or {}).get("qty"))
+        qty = int(d.get("qty"))
     except (TypeError, ValueError):
         return err("수량은 숫자로 입력하세요")
-    if not 1 <= qty <= 500:
-        return err("생산 수량은 1~500 사이로 입력하세요")
+    low = 0 if mode == "set" else 1
+    if not low <= qty <= 500:
+        return err(f"수량은 {low}~500 사이로 입력하세요")
     now = datetime.now(KST).replace(tzinfo=None)
     conn = get_db()
     try:
         with conn.cursor() as cur:
-            cur.execute("UPDATE breads SET remaining = remaining + %s WHERE id=%s", (qty, bid))
-            if cur.rowcount == 0:
+            cur.execute("SELECT id FROM breads WHERE id=%s AND active=1 FOR UPDATE", (bid,))
+            if not cur.fetchone():
                 conn.rollback()
                 return err("존재하지 않는 빵입니다", 404)
-            cur.execute("INSERT INTO productions (bread_id, qty, biz_date, created_at) VALUES (%s,%s,%s,%s)",
-                        (bid, qty, today(), now))
+            if mode == "set":
+                cur.execute("UPDATE breads SET remaining = %s WHERE id=%s", (qty, bid))
+            else:
+                cur.execute("UPDATE breads SET remaining = remaining + %s WHERE id=%s", (qty, bid))
+            cur.execute("INSERT INTO productions (bread_id, qty, mode, biz_date, created_at) VALUES (%s,%s,%s,%s,%s)",
+                        (bid, qty, mode, today(), now))
             cur.execute("SELECT * FROM breads WHERE id=%s", (bid,))
             b = cur.fetchone()
         conn.commit()
         return jsonify(bread_json(b))
     finally:
         conn.close()
+
+
+@app.get("/api/admin/breads")
+@admin_required
+def admin_breads():
+    """운영자용 빵 목록."""
+    conn = get_db()
+    with conn.cursor() as cur:
+        cur.execute("SELECT * FROM breads WHERE active=1 ORDER BY id")
+        rows = cur.fetchall()
+    conn.close()
+    return jsonify([bread_json(b) for b in rows])
+
+
+def upload_image_to_s3(file):
+    """운영자가 올린 이미지를 S3(images/ 경로)에 저장하고 파일 이름을 돌려줌. EC2의 IAM 역할 권한 사용."""
+    if not S3_BUCKET:
+        raise ValueError("S3_BASE_URL이 설정되지 않아 이미지를 올릴 수 없습니다 (.env 확인)")
+    ext = (file.filename or "").rsplit(".", 1)[-1].lower()
+    if ext not in ALLOWED_IMG:
+        raise ValueError("이미지는 jpg, png, webp, gif 파일만 올릴 수 있습니다")
+    import boto3  # 필요할 때만 불러옴
+    name = f"{uuid.uuid4().hex[:12]}.{ext}"
+    key = f"{S3_PREFIX}/{name}" if S3_PREFIX else name
+    boto3.client("s3", region_name=S3_REGION).upload_fileobj(
+        file.stream, S3_BUCKET, key, ExtraArgs={"ContentType": ALLOWED_IMG[ext]})
+    return name
+
+
+def parse_name_price(d, required):
+    out = {}
+    if "name" in d or required:
+        name = (d.get("name") or "").strip()
+        if not 1 <= len(name) <= 50:
+            raise ValueError("빵 이름은 1~50자로 입력하세요")
+        out["name"] = name
+    if "price" in d or required:
+        try:
+            price = int(d.get("price"))
+        except (TypeError, ValueError):
+            raise ValueError("가격은 숫자로 입력하세요")
+        if not 100 <= price <= 100000:
+            raise ValueError("가격은 100~100,000원 사이로 입력하세요")
+        out["price"] = price
+    return out
+
+
+@app.post("/api/admin/breads")
+@admin_required
+def add_bread():
+    """빵 추가 (multipart: name, price, image 선택)."""
+    try:
+        f = parse_name_price(request.form, required=True)
+        img = request.files.get("image")
+        image_file = upload_image_to_s3(img) if img and img.filename else None
+    except ValueError as e:
+        return err(str(e))
+    except Exception as e:
+        return err(f"S3 업로드 실패: {e}", 500)
+    conn = get_db()
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO breads (name, price, image_file, remaining) VALUES (%s,%s,%s,0)",
+                    (f["name"], f["price"], image_file))
+        cur.execute("SELECT * FROM breads WHERE id=%s", (cur.lastrowid,))
+        b = cur.fetchone()
+    conn.commit()
+    conn.close()
+    return jsonify(bread_json(b)), 201
+
+
+@app.patch("/api/admin/breads/<int:bid>")
+@admin_required
+def rename_bread(bid):
+    """빵 이름 수정. 가격은 수정하지 않음 (가격을 바꾸려면 삭제 후 새 빵으로 추가)."""
+    d = request.get_json(force=True, silent=True) or {}
+    if "price" in d:
+        return err("가격은 수정할 수 없습니다. 빵을 삭제하고 새 가격으로 다시 추가하세요")
+    try:
+        f = parse_name_price({"name": d.get("name")}, required=False)
+    except ValueError as e:
+        return err(str(e))
+    conn = get_db()
+    with conn.cursor() as cur:
+        cur.execute("UPDATE breads SET name=%s WHERE id=%s AND active=1", (f["name"], bid))
+        cur.execute("SELECT * FROM breads WHERE id=%s AND active=1", (bid,))
+        b = cur.fetchone()
+    conn.commit()
+    conn.close()
+    if not b:
+        return err("존재하지 않는 빵입니다", 404)
+    return jsonify(bread_json(b))
+
+
+@app.delete("/api/admin/breads/<int:bid>")
+@admin_required
+def delete_bread(bid):
+    """빵 삭제. 지난 예약 내역을 보존하기 위해 실제 행은 지우지 않고 목록에서만 숨김."""
+    conn = get_db()
+    with conn.cursor() as cur:
+        cur.execute("SELECT name FROM breads WHERE id=%s AND active=1", (bid,))
+        b = cur.fetchone()
+        if not b:
+            conn.close()
+            return err("존재하지 않는 빵입니다", 404)
+        cur.execute("UPDATE breads SET active=0, remaining=0 WHERE id=%s", (bid,))
+    conn.commit()
+    conn.close()
+    return {"ok": True, "message": f"{b['name']}을(를) 삭제했습니다"}
+
+
+@app.post("/api/admin/breads/<int:bid>/image")
+@admin_required
+def change_image(bid):
+    img = request.files.get("image")
+    if not img or not img.filename:
+        return err("이미지 파일을 선택하세요")
+    try:
+        name = upload_image_to_s3(img)
+    except ValueError as e:
+        return err(str(e))
+    except Exception as e:
+        return err(f"S3 업로드 실패: {e}", 500)
+    conn = get_db()
+    with conn.cursor() as cur:
+        cur.execute("UPDATE breads SET image_file=%s WHERE id=%s AND active=1", (name, bid))
+        cur.execute("SELECT * FROM breads WHERE id=%s", (bid,))
+        b = cur.fetchone()
+    conn.commit()
+    conn.close()
+    if not b:
+        return err("존재하지 않는 빵입니다", 404)
+    return jsonify(bread_json(b))
 
 
 @app.post("/api/admin/tickets")
@@ -355,7 +563,7 @@ def change_status(no):
             t = cur.fetchone()
             if not t:
                 return err("존재하지 않는 대기번호입니다", 404)
-            if STATUSES.index(new) != STATUSES.index(t["status"]) + 1:
+            if t["status"] == "cancelled" or STATUSES.index(new) != STATUSES.index(t["status"]) + 1:
                 return err(f"'{STATUS_KO[t['status']]}' 상태에서 '{STATUS_KO[new]}'(으)로 바꿀 수 없습니다 "
                            "(대기 → 호출 → 수령 완료 순서)", 409)
             cur.execute("UPDATE tickets SET status=%s, updated_at=%s WHERE id=%s",
@@ -364,6 +572,12 @@ def change_status(no):
         return {"ok": True, "status": new, "status_ko": STATUS_KO[new]}
     finally:
         conn.close()
+
+
+@app.post("/api/admin/tickets/<int:no>/cancel")
+@admin_required
+def cancel_by_admin(no):
+    return cancel_ticket(no)
 
 
 @app.get("/api/admin/report")
@@ -377,13 +591,19 @@ def report():
         return err("날짜 형식은 YYYY-MM-DD 입니다")
     conn = get_db()
     with conn.cursor() as cur:
-        cur.execute("""SELECT b.id, b.name, b.price,
+        # 취소된 예약은 제외, 금액은 예약 당시 가격(unit_price)으로 계산
+        cur.execute("""SELECT b.id, b.name, b.active,
                 COALESCE((SELECT SUM(p.qty) FROM productions p WHERE p.bread_id=b.id AND p.biz_date=%s),0) AS produced,
                 COALESCE((SELECT SUM(r.qty) FROM reservations r JOIN tickets t ON t.id=r.ticket_id
-                          WHERE r.bread_id=b.id AND t.biz_date=%s),0) AS reserved
-                FROM breads b ORDER BY b.id""", (date, date))
+                          WHERE r.bread_id=b.id AND t.biz_date=%s AND t.status<>'cancelled'),0) AS reserved,
+                COALESCE((SELECT SUM(r.qty*r.unit_price) FROM reservations r JOIN tickets t ON t.id=r.ticket_id
+                          WHERE r.bread_id=b.id AND t.biz_date=%s AND t.status<>'cancelled'),0) AS sales,
+                COALESCE((SELECT SUM(r.qty) FROM reservations r JOIN tickets t ON t.id=r.ticket_id
+                          WHERE r.bread_id=b.id AND t.biz_date=%s AND t.status='cancelled'),0) AS cancelled
+                FROM breads b ORDER BY b.id""", (date, date, date, date))
+        rows = [r for r in cur.fetchall() if r["active"] or r["produced"] or r["reserved"] or r["cancelled"]]  # 삭제된 빵은 그날 기록이 있을 때만
         breads = [{"name": r["name"], "produced": int(r["produced"]), "reserved": int(r["reserved"]),
-                   "sales": int(r["reserved"]) * r["price"]} for r in cur.fetchall()]
+                   "sales": int(r["sales"]), "cancelled": int(r["cancelled"])} for r in rows]
         cur.execute("SELECT id, source, name, status, paid FROM tickets WHERE biz_date=%s ORDER BY id", (date,))
         rows = cur.fetchall()
         items = load_items(cur, [r["id"] for r in rows])
@@ -391,7 +611,7 @@ def report():
     tickets = [{"ticket_no": r["id"], "source": r["source"], "name": r["name"],
                 "status": r["status"], "status_ko": STATUS_KO[r["status"]], "paid": bool(r["paid"]),
                 "items": items.get(r["id"], [])} for r in rows]
-    summary = {s: sum(1 for t in tickets if t["status"] == s) for s in STATUSES}
+    summary = {s: sum(1 for t in tickets if t["status"] == s) for s in STATUSES + ["cancelled"]}
     return jsonify({"date": date, "breads": breads, "tickets": tickets, "summary": summary})
 
 

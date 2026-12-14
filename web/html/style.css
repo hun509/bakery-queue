@@ -29,3 +29,4 @@ th,td{border-bottom:1px solid #eee;padding:8px 6px;text-align:left}
 .tag.mobile{background:#dbeafe}.tag.onsite{background:#fde68a}
 .st-waiting{color:#b45309;font-weight:bold}.st-called{color:#1d4ed8;font-weight:bold}.st-done{color:#15803d}
 .hidden{display:none}
+.st-cancelled{color:#888;text-decoration:line-through}
