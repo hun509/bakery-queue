@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>빵집 대기·예약 (손님)</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header><h1>🥐 빵집 대기·예약</h1><a href="/admin">직원/운영자 화면</a></header>
+<main>
+  <section>
+    <h2>오늘의 빵 · 남은 수량 <button class="sub" onclick="loadBreads()">새로고침</button></h2>
+    <div class="grid" id="breads"></div>
+  </section>
+
+  <section>
+    <h2>대기 등록 + 빵 예약</h2>
+    <div class="row"><input id="phone" placeholder="전화번호 (예: 01012345678)" inputmode="numeric">
+      <input id="pin" placeholder="PIN 4자리" maxlength="4" inputmode="numeric" type="password"></div>
+    <div class="row" style="font-size:13px;color:#7a5a3a">위에서 빵별 개수를 고른 뒤 등록하세요. PIN은 결제할 때 본인 확인에 사용됩니다.</div>
+    <div class="row"><b>합계: <span id="sum">0</span>원</b> <button onclick="register()">대기 등록</button></div>
+    <div class="msg" id="regMsg"></div>
+  </section>
+
+  <section id="paySec" class="hidden">
+    <h2>결제</h2>
+    <div>대기번호 <b id="payNo"></b>번 · 결제 금액 <b id="payTotal"></b>원</div>
+    <div class="row"><input id="payPin" placeholder="PIN 4자리" maxlength="4" type="password" inputmode="numeric">
+      <button onclick="pay()">결제하기</button></div>
+    <div style="font-size:13px;color:#7a5a3a">※ 실제 결제사 연동 없이 결제 흐름만 구현한 모의 결제입니다.</div>
+    <div class="msg" id="payMsg"></div>
+  </section>
+
+  <section>
+    <h2>내 대기 상태 조회</h2>
+    <div class="row"><input id="qNo" placeholder="대기번호" inputmode="numeric"><button onclick="lookup()">조회</button></div>
+    <div id="statusBox"></div>
+  </section>
+</main>
+<script>
+let breads = [];
+const $ = id => document.getElementById(id);
+function show(el, text, ok) { el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'bad'); }
+async function api(url, opt = {}) {
+  const r = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opt });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || ('오류 ' + r.status));
+  return d;
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+async function loadBreads() {
+  const prev = {};
+  document.querySelectorAll('[data-bid]').forEach(i => prev[i.dataset.bid] = i.value);
+  breads = await api('/api/breads');
+  $('breads').innerHTML = breads.map(b => `
+    <div class="bread ${b.sold_out ? 'out' : ''}">
+      ${b.image_url ? `<img src="${esc(b.image_url)}" alt="${esc(b.name)}" onerror="this.outerHTML='<div class=ph>🍞</div>'">` : '<div class="ph">🍞</div>'}
+      <div class="name">${esc(b.name)}</div>
+      <div>${b.price.toLocaleString()}원</div>
+      <div class="remain">${b.sold_out ? '<span class="soldout">품절</span>' : '남은 수량 <b>' + b.remaining + '</b>개'}</div>
+      <input type="number" min="0" max="${Math.min(10, b.remaining)}" value="${b.sold_out ? 0 : (prev[b.id] || 0)}"
+        data-bid="${b.id}" ${b.sold_out ? 'disabled' : ''} oninput="calc()"> 개
+    </div>`).join('');
+  calc();
+}
+function picked() {
+  return [...document.querySelectorAll('[data-bid]')].map(i => ({ bread_id: +i.dataset.bid, qty: +i.value || 0 })).filter(i => i.qty > 0);
+}
+function calc() {
+  $('sum').textContent = picked().reduce((s, i) => s + i.qty * breads.find(b => b.id === i.bread_id).price, 0).toLocaleString();
+}
+async function register() {
+  try {
+    const d = await api('/api/tickets', { method: 'POST', body: JSON.stringify({ phone: $('phone').value, pin: $('pin').value, items: picked() }) });
+    show($('regMsg'), `등록 완료! 대기번호는 ${d.ticket_no}번입니다.`, true);
+    localStorage.setItem('myTicket', d.ticket_no);
+    $('qNo').value = d.ticket_no;
+    $('payNo').textContent = d.ticket_no; $('payTotal').textContent = d.total.toLocaleString();
+    $('paySec').classList.remove('hidden'); $('payMsg').className = 'msg';
+    document.querySelectorAll('[data-bid]').forEach(i => i.value = 0);
+    await loadBreads(); lookup();
+  } catch (e) { show($('regMsg'), e.message, false); loadBreads(); }
+}
+async function pay() {
+  try {
+    const d = await api(`/api/tickets/${$('payNo').textContent}/pay`, { method: 'POST', body: JSON.stringify({ pin: $('payPin').value }) });
+    show($('payMsg'), d.message, true); lookup();
+  } catch (e) { show($('payMsg'), e.message, false); }
+}
+async function lookup() {
+  const no = $('qNo').value.trim();
+  if (!no) return;
+  try {
+    const d = await api('/api/tickets/' + encodeURIComponent(no));
+    $('statusBox').innerHTML = `
+      <div class="big">${d.ticket_no}번 · <span class="st-${d.status}">${d.status_ko}</span></div>
+      ${d.status === 'waiting' ? `<div>내 앞의 대기 인원: <b>${d.ahead}</b>명</div>` : ''}
+      ${d.status === 'called' ? '<div><b>매장 카운터로 와서 빵을 수령하세요!</b></div>' : ''}
+      <div>예약: ${d.items.map(i => esc(i.name) + ' ' + i.qty + '개').join(', ')} (합계 ${d.total.toLocaleString()}원 · ${d.paid ? '결제 완료' : '미결제'})</div>
+      <div style="font-size:12px;color:#888">등록일 ${d.date} · 10초마다 자동 갱신</div>`;
+  } catch (e) { $('statusBox').innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
+}
+const saved = localStorage.getItem('myTicket');
+if (saved) { $('qNo').value = saved; lookup(); }
+loadBreads();
+setInterval(() => { loadBreads(); lookup(); }, 10000);
+</script>
+</body>
+</html>

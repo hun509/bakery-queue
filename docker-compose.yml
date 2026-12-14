@@ -1,0 +1,39 @@
+services:
+  web:
+    image: nginx:alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./web/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./web/html:/usr/share/nginx/html:ro
+    depends_on:
+      - api
+    restart: always
+  api:
+    # 별도 이미지 빌드 없이 공식 Python 이미지에 코드만 연결 (EC2에 buildx가 없어도 동작)
+    image: python:3.12-slim
+    working_dir: /app
+    command: sh -c "pip install -q -r requirements.txt && gunicorn --preload -w 2 -b 0.0.0.0:5000 app:app"
+    volumes:
+      - ./api:/app:ro
+      - pip_cache:/root/.cache
+    env_file: .env
+    environment:
+      DB_HOST: db
+      TZ: Asia/Seoul
+      PYTHONUNBUFFERED: "1"
+    depends_on:
+      - db
+    restart: always
+  db:
+    image: mysql:8.0
+    env_file: .env
+    environment:
+      TZ: Asia/Seoul
+    command: --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - db_data:/var/lib/mysql
+    restart: always
+volumes:
+  db_data:
+  pip_cache:

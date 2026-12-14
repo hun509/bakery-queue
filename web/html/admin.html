@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>빵집 대기·예약 (직원/운영자)</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header><h1>🧑‍🍳 직원/운영자 화면</h1><span><a href="/">손님 화면</a> <button class="sub hidden" id="logoutBtn" onclick="logout()">로그아웃</button></span></header>
+<main>
+  <section id="loginSec">
+    <h2>운영자 로그인</h2>
+    <div class="row"><input id="lid" placeholder="아이디"><input id="lpw" type="password" placeholder="비밀번호"
+      onkeydown="if(event.key==='Enter')login()"><button onclick="login()">로그인</button></div>
+    <div class="msg" id="loginMsg"></div>
+  </section>
+
+  <div id="adminArea" class="hidden">
+    <section>
+      <h2>빵별 생산 수량 등록 (이번 회차)</h2>
+      <table><thead><tr><th>빵</th><th>가격</th><th>남은 수량</th><th>이번 회차 생산 수량</th></tr></thead><tbody id="breadRows"></tbody></table>
+      <div class="msg" id="prodMsg"></div>
+    </section>
+
+    <section>
+      <h2>현장 손님 대기 등록</h2>
+      <div class="row"><input id="oName" placeholder="이름/메모 (선택)"><input id="oPhone" placeholder="전화번호 (선택)" inputmode="numeric"></div>
+      <div class="row" id="onsiteItems"></div>
+      <div class="row"><b>합계: <span id="oSum">0</span>원</b><button onclick="registerOnsite()">현장 손님 등록 (현장 결제)</button></div>
+      <div class="msg" id="onsiteMsg"></div>
+    </section>
+
+    <section>
+      <h2>대기열 관리 (오늘 · 모바일 + 현장 통합) <button class="sub" onclick="loadQueue()">새로고침</button></h2>
+      <div class="row"><label><input type="checkbox" id="hideDone" onchange="loadQueue()"> 수령 완료 숨기기</label></div>
+      <table><thead><tr><th>번호</th><th>경로</th><th>손님</th><th>예약 내역</th><th>결제</th><th>등록</th><th>상태</th><th>변경</th></tr></thead><tbody id="queueRows"></tbody></table>
+      <div class="msg" id="queueMsg"></div>
+    </section>
+
+    <section>
+      <h2>영업 종료 후 내역 조회</h2>
+      <div class="row"><input type="date" id="rDate"><button onclick="loadReport()">조회</button></div>
+      <div id="report"></div>
+    </section>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let breads = [];
+function show(el, text, ok) { el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'bad'); }
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+async function api(url, opt = {}) {
+  const r = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opt });
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && !url.endsWith('/login')) { setLogged(false); }
+  if (!r.ok) throw new Error(d.error || ('오류 ' + r.status));
+  return d;
+}
+function setLogged(on) {
+  $('loginSec').classList.toggle('hidden', on);
+  $('adminArea').classList.toggle('hidden', !on);
+  $('logoutBtn').classList.toggle('hidden', !on);
+  if (on) refreshAll();
+}
+async function login() {
+  try { await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ id: $('lid').value, password: $('lpw').value }) }); setLogged(true); }
+  catch (e) { show($('loginMsg'), e.message, false); }
+}
+async function logout() { await api('/api/admin/logout', { method: 'POST' }); setLogged(false); }
+
+const typing = () => document.activeElement && document.activeElement.tagName === 'INPUT';
+
+async function loadBreads() {
+  breads = await api('/api/breads');
+  $('breadRows').innerHTML = breads.map(b => `<tr>
+    <td>${esc(b.name)}</td><td>${b.price.toLocaleString()}원</td>
+    <td>${b.sold_out ? '<span class="soldout">품절 (0)</span>' : '<b>' + b.remaining + '</b>개'}</td>
+    <td><input type="number" min="1" id="prod${b.id}" placeholder="수량"> <button onclick="produce(${b.id})">등록</button></td></tr>`).join('');
+  const prev = {};
+  document.querySelectorAll('[data-obid]').forEach(i => prev[i.dataset.obid] = i.value);
+  $('onsiteItems').innerHTML = breads.map(b => `<label>${esc(b.name)}${b.sold_out ? '(품절)' : '(' + b.remaining + ')'}
+    <input type="number" min="0" max="${Math.min(10, b.remaining)}" value="${b.sold_out ? 0 : (prev[b.id] || 0)}" data-obid="${b.id}" ${b.sold_out ? 'disabled' : ''} oninput="calcOnsite()"></label>`).join(' ');
+  calcOnsite();
+}
+function onsitePicked() { return [...document.querySelectorAll('[data-obid]')].map(i => ({ bread_id: +i.dataset.obid, qty: +i.value || 0 })).filter(i => i.qty > 0); }
+function calcOnsite() { $('oSum').textContent = onsitePicked().reduce((s, i) => s + i.qty * breads.find(b => b.id === i.bread_id).price, 0).toLocaleString(); }
+
+async function produce(id) {
+  try {
+    const b = await api(`/api/admin/breads/${id}/produce`, { method: 'POST', body: JSON.stringify({ qty: $('prod' + id).value }) });
+    show($('prodMsg'), `${b.name} 생산 등록 완료 → 남은 수량 ${b.remaining}개`, true); loadBreads();
+  } catch (e) { show($('prodMsg'), e.message, false); }
+}
+async function registerOnsite() {
+  try {
+    const d = await api('/api/admin/tickets', { method: 'POST', body: JSON.stringify({ name: $('oName').value, phone: $('oPhone').value, items: onsitePicked() }) });
+    show($('onsiteMsg'), `현장 손님 등록 완료: 대기번호 ${d.ticket_no}번 (결제 금액 ${d.total.toLocaleString()}원)`, true);
+    $('oName').value = ''; $('oPhone').value = '';
+    document.querySelectorAll('[data-obid]').forEach(i => i.value = 0);
+    loadBreads(); loadQueue();
+  } catch (e) { show($('onsiteMsg'), e.message, false); loadBreads(); }
+}
+const NEXT = { waiting: ['called', '호출'], called: ['done', '수령 완료'] };
+async function loadQueue() {
+  const rows = await api('/api/admin/queue');
+  const list = $('hideDone').checked ? rows.filter(r => r.status !== 'done') : rows;
+  $('queueRows').innerHTML = list.map(r => `<tr>
+    <td><b>${r.ticket_no}</b></td>
+    <td><span class="tag ${r.source}">${r.source === 'mobile' ? '모바일' : '현장'}</span></td>
+    <td>${esc(r.name || '')} ${r.phone_tail ? '(' + r.phone_tail + ')' : ''}</td>
+    <td>${r.items.map(i => esc(i.name) + ' ' + i.qty).join(', ')}</td>
+    <td>${r.paid ? '완료' : (r.source === 'onsite' ? '현장' : '미결제')}</td>
+    <td>${r.created_at}</td>
+    <td class="st-${r.status}">${r.status_ko}</td>
+    <td>${NEXT[r.status] ? `<button onclick="setStatus(${r.ticket_no},'${NEXT[r.status][0]}')">${NEXT[r.status][1]}</button>` : '-'}</td></tr>`).join('')
+    || '<tr><td colspan="8">오늘 대기 손님이 없습니다.</td></tr>';
+}
+async function setStatus(no, st) {
+  try { await api(`/api/admin/tickets/${no}/status`, { method: 'POST', body: JSON.stringify({ status: st }) }); $('queueMsg').className = 'msg'; loadQueue(); }
+  catch (e) { show($('queueMsg'), e.message, false); loadQueue(); }
+}
+async function loadReport() {
+  try {
+    const d = await api('/api/admin/report?date=' + encodeURIComponent($('rDate').value));
+    const tot = d.breads.reduce((s, b) => s + b.sales, 0);
+    $('report').innerHTML = `
+      <h3>${d.date} 빵별 예약 수량</h3>
+      <table><thead><tr><th>빵</th><th>생산 수량</th><th>예약 수량</th><th>예약 금액</th></tr></thead><tbody>
+      ${d.breads.map(b => `<tr><td>${esc(b.name)}</td><td>${b.produced}</td><td><b>${b.reserved}</b></td><td>${b.sales.toLocaleString()}원</td></tr>`).join('')}
+      <tr><td colspan="3"><b>합계</b></td><td><b>${tot.toLocaleString()}원</b></td></tr></tbody></table>
+      <h3>대기번호별 최종 상태 (총 ${d.tickets.length}건 · 대기 ${d.summary.waiting} / 호출 ${d.summary.called} / 수령 완료 ${d.summary.done})</h3>
+      <table><thead><tr><th>번호</th><th>경로</th><th>예약 내역</th><th>결제</th><th>최종 상태</th></tr></thead><tbody>
+      ${d.tickets.map(t => `<tr><td>${t.ticket_no}</td><td>${t.source === 'mobile' ? '모바일' : '현장'}</td>
+        <td>${t.items.map(i => esc(i.name) + ' ' + i.qty).join(', ')}</td><td>${t.paid ? '완료' : (t.source === 'onsite' ? '현장' : '미결제')}</td>
+        <td class="st-${t.status}">${t.status_ko}</td></tr>`).join('') || '<tr><td colspan="5">내역 없음</td></tr>'}</tbody></table>`;
+  } catch (e) { $('report').innerHTML = `<div class="msg bad">${esc(e.message)}</div>`; }
+}
+function refreshAll() { loadBreads(); loadQueue(); }
+$('rDate').value = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
+api('/api/admin/me').then(d => setLogged(d.admin));
+setInterval(() => { if (!$('adminArea').classList.contains('hidden') && !typing()) refreshAll(); }, 5000);
+</script>
+</body>
+</html>
