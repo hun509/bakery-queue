@@ -396,6 +396,12 @@ def produce(bid):
     low = 0 if mode == "set" else 1
     if not low <= qty <= 500:
         return err(f"수량은 {low}~500 사이로 입력하세요")
+    try:
+        reserve = int(d.get("reserve") or 0)  # 이번 생산분 중 현장 확보 수량 (생산과 한 번에 반영)
+    except (TypeError, ValueError):
+        return err("현장 확보 수량은 숫자로 입력하세요")
+    if not 0 <= reserve <= qty:
+        return err("현장 확보 수량은 0 이상, 생산 수량 이하로 입력하세요")
     now = datetime.now(KST).replace(tzinfo=None)
     conn = get_db()
     try:
@@ -405,9 +411,10 @@ def produce(bid):
                 conn.rollback()
                 return err("존재하지 않는 빵입니다", 404)
             if mode == "set":
-                cur.execute("UPDATE breads SET remaining = %s WHERE id=%s", (qty, bid))
+                cur.execute("UPDATE breads SET remaining = %s, onsite_reserve = %s WHERE id=%s", (qty, reserve, bid))
             else:
-                cur.execute("UPDATE breads SET remaining = remaining + %s WHERE id=%s", (qty, bid))
+                cur.execute("""UPDATE breads SET remaining = remaining + %s,
+                               onsite_reserve = LEAST(onsite_reserve + %s, remaining) WHERE id=%s""", (qty, reserve, bid))
             cur.execute("INSERT INTO productions (bread_id, qty, mode, biz_date, created_at) VALUES (%s,%s,%s,%s,%s)",
                         (bid, qty, mode, today(), now))
             cur.execute("SELECT * FROM breads WHERE id=%s", (bid,))
