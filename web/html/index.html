@@ -61,12 +61,13 @@ async function loadBreads() {
   const prev = {};
   document.querySelectorAll('[data-bid]').forEach(i => prev[i.dataset.bid] = i.value);
   breads = await api('/api/breads');
+  breads.forEach(b => { b.remaining = b.mobile_available; b.sold_out = b.mobile_available <= 0; });  // 손님 화면은 모바일 예약 가능 수량 기준
   $('breads').innerHTML = breads.map(b => `
     <div class="bread ${b.sold_out ? 'out' : ''}">
       ${b.image_url ? `<img src="${esc(b.image_url)}" alt="${esc(b.name)}" onerror="this.outerHTML='<div class=ph>🍞</div>'">` : '<div class="ph">🍞</div>'}
       <div class="name">${esc(b.name)}</div>
       <div>${b.price.toLocaleString()}원</div>
-      <div class="remain">${b.sold_out ? '<span class="soldout">품절</span>' : '남은 수량 <b>' + b.remaining + '</b>개'}</div>
+      <div class="remain">${b.sold_out ? '<span class="soldout">' + (b.onsite_reserve > 0 ? '예약 마감 (현장 구매만)' : '품절') + '</span>' : '예약 가능 <b>' + b.remaining + '</b>개'}</div>
       <input type="number" min="0" max="${Math.min(10, b.remaining)}" value="${b.sold_out ? 0 : (prev[b.id] || 0)}"
         data-bid="${b.id}" ${b.sold_out ? 'disabled' : ''} oninput="calc()"> 개
     </div>`).join('');

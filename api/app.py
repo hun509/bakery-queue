@@ -71,6 +71,7 @@ def init_db():
             image_file VARCHAR(200),
             remaining INT NOT NULL DEFAULT 0,
             active TINYINT(1) NOT NULL DEFAULT 1,
+            onsite_reserve INT NOT NULL DEFAULT 0,
             CHECK (remaining >= 0))""")
         cur.execute("""CREATE TABLE IF NOT EXISTS productions (
             id INT AUTO_INCREMENT PRIMARY KEY,
@@ -118,6 +119,8 @@ def migrate(cur):
         return cur.fetchone()["c"] > 0
     if not has_col("breads", "active"):
         cur.execute("ALTER TABLE breads ADD COLUMN active TINYINT(1) NOT NULL DEFAULT 1")
+    if not has_col("breads", "onsite_reserve"):
+        cur.execute("ALTER TABLE breads ADD COLUMN onsite_reserve INT NOT NULL DEFAULT 0")
     if not has_col("productions", "mode"):
         cur.execute("ALTER TABLE productions ADD COLUMN mode ENUM('set','add') NOT NULL DEFAULT 'add'")
     if not has_col("reservations", "unit_price"):
@@ -144,6 +147,9 @@ def bread_json(b):
     return {
         "id": b["id"], "name": b["name"], "price": b["price"],
         "remaining": b["remaining"], "sold_out": b["remaining"] <= 0, "active": bool(b["active"]),
+        "onsite_reserve": b["onsite_reserve"],
+        # 모바일 예약 가능 수량 = 남은 수량 - 현장 확보 수량
+        "mobile_available": max(0, b["remaining"] - b["onsite_reserve"]),
         "image_url": f"{S3_BASE_URL}/{b['image_file']}" if S3_BASE_URL and b["image_file"] else None,
     }
 
@@ -203,17 +209,20 @@ def create_ticket(source, data):
             for i in items:
                 bid, qty = int(i["bread_id"]), int(i["qty"])
                 # 조건부 UPDATE 한 문장으로 차감 → 동시 예약 시에도 음수가 되지 않음
+                # 모바일 예약은 현장 확보 수량을 남겨둬야 함, 현장(직원) 등록은 남은 수량 전체 사용 가능
                 cur.execute("""UPDATE breads SET remaining = remaining - %s
-                               WHERE id=%s AND active=1 AND remaining >= %s""", (qty, bid, qty))
+                               WHERE id=%s AND active=1 AND remaining - %s >= IF(%s='mobile', onsite_reserve, 0)""",
+                            (qty, bid, qty, source))
                 if cur.rowcount == 0:
-                    cur.execute("SELECT name, remaining, active FROM breads WHERE id=%s", (bid,))
+                    cur.execute("SELECT name, remaining, active, onsite_reserve FROM breads WHERE id=%s", (bid,))
                     b = cur.fetchone()
                     conn.rollback()
                     if not b or not b["active"]:
                         return err("존재하지 않는 빵입니다", 404)
-                    if b["remaining"] == 0:
-                        return err(f"{b['name']}은(는) 품절입니다", 409)
-                    return err(f"{b['name']}의 남은 수량({b['remaining']}개)보다 많이 예약할 수 없습니다", 409)
+                    avail = b["remaining"] - (b["onsite_reserve"] if source == "mobile" else 0)
+                    if avail <= 0:
+                        return err(f"{b['name']}은(는) " + ("모바일 예약이 마감되었습니다 (남은 빵은 현장 손님용)" if source == "mobile" and b["remaining"] > 0 else "품절입니다"), 409)
+                    return err(f"{b['name']}의 예약 가능 수량({avail}개)보다 많이 예약할 수 없습니다", 409)
             # 2) 대기번호 발급 + 예약 내역 저장
             cur.execute("""INSERT INTO tickets (source, name, phone, pin_hash, biz_date, created_at, updated_at)
                            VALUES (%s,%s,%s,%s,%s,%s,%s)""",
@@ -407,6 +416,28 @@ def produce(bid):
         return jsonify(bread_json(b))
     finally:
         conn.close()
+
+
+@app.post("/api/admin/breads/<int:bid>/reserve")
+@admin_required
+def set_reserve(bid):
+    """현장 확보 수량 설정: 모바일 예약은 이 수량을 남겨두고만 가능."""
+    try:
+        n = int((request.get_json(force=True, silent=True) or {}).get("qty"))
+    except (TypeError, ValueError):
+        return err("수량은 숫자로 입력하세요")
+    if not 0 <= n <= 500:
+        return err("현장 확보 수량은 0~500 사이로 입력하세요")
+    conn = get_db()
+    with conn.cursor() as cur:
+        cur.execute("UPDATE breads SET onsite_reserve=%s WHERE id=%s AND active=1", (n, bid))
+        cur.execute("SELECT * FROM breads WHERE id=%s AND active=1", (bid,))
+        b = cur.fetchone()
+    conn.commit()
+    conn.close()
+    if not b:
+        return err("존재하지 않는 빵입니다", 404)
+    return jsonify(bread_json(b))
 
 
 @app.get("/api/admin/breads")

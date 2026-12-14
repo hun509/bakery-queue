@@ -19,7 +19,7 @@
     <section>
       <h2>빵 관리 · 회차 생산 수량</h2>
       <div style="font-size:13px;color:#7a5a3a;margin-bottom:8px">등록: 남은 수량을 입력값으로 <b>덮어쓰기</b> · 추가: 남은 수량에 <b>더하기</b> · 가격은 수정할 수 없으며, 바꾸려면 삭제 후 새로 추가하세요.</div>
-      <table><thead><tr><th>사진</th><th>빵 이름</th><th>가격</th><th>남은 수량</th><th>회차 생산 수량</th><th>사진 변경 / 삭제</th></tr></thead><tbody id="breadRows"></tbody></table>
+      <table><thead><tr><th>사진</th><th>빵 이름</th><th>가격</th><th>남은 수량</th><th>현장 확보</th><th>회차 생산 수량</th><th>사진 변경 / 삭제</th></tr></thead><tbody id="breadRows"></tbody></table>
       <div class="msg" id="prodMsg"></div>
       <h3>새 빵 추가</h3>
       <div class="row"><input id="nbName" placeholder="빵 이름"><input id="nbPrice" type="number" min="100" placeholder="가격(원)" style="width:110px">
@@ -83,6 +83,7 @@ async function loadBreads() {
     <td><input id="nm${b.id}" value="${esc(b.name)}" style="width:110px"> <button class="sub" onclick="rename(${b.id})">이름 수정</button></td>
     <td>${b.price.toLocaleString()}원</td>
     <td>${b.sold_out ? '<span class="soldout">품절 (0)</span>' : '<b>' + b.remaining + '</b>개'}</td>
+    <td><input type="number" min="0" id="rsv${b.id}" value="${b.onsite_reserve}" style="width:60px"> <button class="sub" onclick="setReserve(${b.id})">저장</button><br><small>모바일 가능 ${b.mobile_available}개</small></td>
     <td><input type="number" min="0" id="prod${b.id}" placeholder="수량"> <button onclick="produce(${b.id},'set')">등록</button> <button onclick="produce(${b.id},'add')">추가(+)</button></td>
     <td><input type="file" accept="image/*" id="img${b.id}" style="width:170px"> <button class="sub" onclick="uploadImg(${b.id})">사진 변경</button>
       <button class="sub" style="color:#a12020" onclick="delBread(${b.id})">삭제</button></td></tr>`).join('');
@@ -99,6 +100,12 @@ async function produce(id, mode) {
   try {
     const b = await api(`/api/admin/breads/${id}/produce`, { method: 'POST', body: JSON.stringify({ qty: $('prod' + id).value, mode }) });
     show($('prodMsg'), `${b.name} ${mode === 'set' ? '수량 등록(덮어쓰기)' : '수량 추가'} 완료 → 남은 수량 ${b.remaining}개`, true); loadBreads();
+  } catch (e) { show($('prodMsg'), e.message, false); }
+}
+async function setReserve(id) {
+  try {
+    const b = await api(`/api/admin/breads/${id}/reserve`, { method: 'POST', body: JSON.stringify({ qty: $('rsv' + id).value }) });
+    show($('prodMsg'), `${b.name} 현장 확보 수량 ${b.onsite_reserve}개 → 모바일 예약 가능 ${b.mobile_available}개`, true); loadBreads();
   } catch (e) { show($('prodMsg'), e.message, false); }
 }
 async function rename(id) {
@@ -193,7 +200,7 @@ function refreshAll() { loadBreads(); loadQueue(); }
 $('rDate').value = new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10);
 api('/api/admin/me').then(d => setLogged(d.admin));
 // 자동 갱신(5초): 빵 표에 입력 중인 값이나 선택한 사진 파일이 있으면 빵 표는 건드리지 않음 (선택한 파일이 지워지는 문제 방지)
-const breadBusy = () => [...document.querySelectorAll('#breadRows input')].some(i => i.type === 'file' ? i.files.length > 0 : (i.id.startsWith('prod') && i.value !== ''))
+const breadBusy = () => [...document.querySelectorAll('#breadRows input')].some(i => i.type === 'file' ? i.files.length > 0 : (i.id.startsWith('prod') && i.value !== '') || (i.id.startsWith('rsv') && +i.value !== (breads.find(b => 'rsv' + b.id === i.id) || {}).onsite_reserve))
   || [...document.querySelectorAll('#breadRows input[id^=nm]')].some(i => i.value !== (breads.find(b => 'nm' + b.id === i.id) || {}).name);
 setInterval(() => {
   if ($('adminArea').classList.contains('hidden') || typing()) return;

@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<title>빵집 대기·예약 서비스 - 시스템 구성도</title>
+<style>
+  body { margin: 0; padding: 24px; font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; background: #fff; color: #222; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: #666; font-size: 13px; margin-bottom: 16px; }
+  /* 캔버스: 박스는 left/top(px)으로 배치, 화살표는 아래 SVG의 좌표로 그림 */
+  .canvas { position: relative; width: 1160px; height: 720px; }
+  .box { position: absolute; border-radius: 10px; padding: 8px 10px; box-sizing: border-box; font-size: 13px; line-height: 1.45; }
+  .box b { font-size: 14px; }
+  .small { font-size: 11.5px; color: #555; }
+  .group { border: 2px dashed; background: transparent; }
+  .label { position: absolute; top: -11px; left: 12px; background: #fff; padding: 0 6px; font-size: 12.5px; font-weight: bold; }
+  .user   { background: #f3f4f6; border: 1.5px solid #9ca3af; }
+  .aws    { border-color: #f59e0b; }
+  .sg     { border-color: #ef4444; }
+  .ec2    { border-color: #f97316; border-style: solid; background: #fff7ed; }
+  .compose{ border-color: #2563eb; background: #eff6ff; }
+  .web    { background: #dcfce7; border: 1.5px solid #16a34a; }
+  .api    { background: #e0e7ff; border: 1.5px solid #4f46e5; }
+  .db     { background: #fde68a; border: 1.5px solid #d97706; }
+  .vol    { background: #fef3c7; border: 1.5px dashed #d97706; }
+  .s3     { background: #dcfce7; border: 1.5px solid #15803d; }
+  .iam    { background: #fee2e2; border: 1.5px solid #dc2626; }
+  .gh     { background: #f3f4f6; border: 1.5px solid #111; }
+  svg { position: absolute; left: 0; top: 0; pointer-events: none; }
+  .arrow-text { font-size: 11.5px; fill: #333; }
+  table { border-collapse: collapse; margin-top: 20px; font-size: 13px; width: 1160px; }
+  th, td { border: 1px solid #ddd; padding: 6px 8px; text-align: left; vertical-align: top; }
+  th { background: #f9fafb; }
+</style>
+</head>
+<body>
+<h1>🥐 빵집 대기·예약 서비스 — 시스템 구성도</h1>
+<div class="sub">AWS 리전: 아시아 태평양(시드니) ap-southeast-2 · 접속: http://&lt;EC2 퍼블릭 IP&gt;:8080 (손님) / :8080/admin (직원·운영자)</div>
+
+<div class="canvas">
+  <!-- 사용자 -->
+  <div class="box user" style="left:0; top:140px; width:185px; height:110px;">
+    <b>📱 손님 (모바일)</b><br>남은 수량 확인<br>대기 등록·예약·결제<br>현황판·상태 조회·취소
+  </div>
+  <div class="box user" style="left:0; top:320px; width:185px; height:110px;">
+    <b>🧑‍🍳 직원 / 운영자</b><br>로그인·생산 수량·빵 관리<br>현장 손님 등록<br>대기열 관리·내역 조회
+  </div>
+
+  <!-- GitHub -->
+  <div class="box gh" style="left:0; top:580px; width:185px; height:80px;">
+    <b>🐙 GitHub</b><br>hun509/bakery-queue<br><span class="small">소스 코드 · README</span>
+  </div>
+
+  <!-- AWS Cloud -->
+  <div class="box group aws" style="left:240px; top:10px; width:920px; height:700px;">
+    <span class="label" style="color:#b45309">☁️ AWS Cloud (ap-southeast-2)</span>
+  </div>
+
+  <!-- Security Group -->
+  <div class="box group sg" style="left:265px; top:45px; width:600px; height:640px;">
+    <span class="label" style="color:#b91c1c">🛡️ 보안 그룹 launch-wizard-2 · 인바운드 TCP 8080(웹), 22(SSH)</span>
+  </div>
+
+  <!-- EC2 -->
+  <div class="box group ec2" style="left:285px; top:80px; width:560px; height:590px;">
+    <span class="label" style="color:#c2410c; background:#fff7ed">🖥️ Amazon EC2 (Ubuntu) · i-0e94c9a164274f32f</span>
+  </div>
+
+  <!-- Docker Compose -->
+  <div class="box group compose" style="left:305px; top:120px; width:520px; height:530px;">
+    <span class="label" style="color:#1d4ed8; background:#eff6ff">🐳 Docker Compose (docker-compose.yml) · restart: always</span>
+  </div>
+
+  <!-- 컨테이너 -->
+  <div class="box web" style="left:330px; top:160px; width:470px; height:95px;">
+    <b>web</b> · nginx:alpine · 포트 <b>8080 → 80</b> (외부 공개 유일)<br>
+    정적 화면 제공: index.html(손님), admin.html(운영자), style.css<br>
+    <span class="small">/api/* 요청 → api:5000 리버스 프록시 · 업로드 최대 10MB</span>
+  </div>
+  <div class="box api" style="left:330px; top:300px; width:470px; height:120px;">
+    <b>api</b> · python:3.12-slim · Flask + gunicorn(워커 2) · :5000 (내부 전용)<br>
+    예약·수량 차감(조건부 UPDATE), 대기열·상태 변경, 예약 취소,<br>
+    모의 결제(PIN 해시 확인), 운영자 로그인(세션), 내역 조회, 현황판<br>
+    <span class="small">설정: .env (운영자 비밀번호, DB 계정, S3 주소) — Git 제외</span>
+  </div>
+  <div class="box db" style="left:330px; top:465px; width:300px; height:105px;">
+    <b>db</b> · MySQL 8.0 (InnoDB) · :3306 (내부 전용)<br>
+    breads · productions · tickets · reservations<br>
+    <span class="small">트랜잭션 · 행 잠금으로 동시 예약 처리</span>
+  </div>
+  <div class="box vol" style="left:650px; top:480px; width:150px; height:75px;">
+    <b>💾 볼륨 db_data</b><br><span class="small">/var/lib/mysql<br>재시작해도 데이터 유지</span>
+  </div>
+  <div class="box iam" style="left:330px; top:595px; width:470px; height:40px;">
+    <b>🔑 IAM 역할 week8-role</b> <span class="small">(인스턴스 프로파일 · S3 권한, 액세스 키 저장 없음)</span>
+  </div>
+
+  <!-- S3 -->
+  <div class="box s3" style="left:930px; top:290px; width:215px; height:175px;">
+    <b>🪣 Amazon S3</b><br>버킷 bakery-exam-2124066<br>
+    <b>images/</b> 빵 사진<br>(bread1~5.jpg, 업로드 사진)<br>
+    <span class="small">버킷 정책: images/* 에만 공개 읽기(s3:GetObject)</span>
+  </div>
+
+  <!-- 화살표 -->
+  <svg width="1160" height="720">
+    <defs>
+      <marker id="ah" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#333"/></marker>
+      <marker id="ahg" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#15803d"/></marker>
+      <marker id="ahr" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto"><path d="M0,0 L10,4 L0,8 z" fill="#dc2626"/></marker>
+    </defs>
+    <!-- 사용자 → web -->
+    <path d="M185,190 C250,190 260,200 328,200" stroke="#333" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+    <path d="M185,370 C260,370 250,225 328,225" stroke="#333" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+    <text x="190" y="180" class="arrow-text">① HTTP</text><text x="190" y="166" class="arrow-text">:8080</text>
+    <!-- web → api -->
+    <path d="M565,255 L565,298" stroke="#333" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+    <text x="572" y="282" class="arrow-text">② /api/* 프록시</text>
+    <!-- api → db -->
+    <path d="M480,420 L480,463" stroke="#333" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+    <text x="487" y="447" class="arrow-text">③ SQL (PyMySQL, db:3306)</text>
+    <!-- db → volume -->
+    <path d="M630,517 L648,517" stroke="#d97706" stroke-width="2" fill="none" marker-end="url(#ah)"/>
+    <!-- api → S3 업로드 -->
+    <path d="M800,360 L928,360" stroke="#dc2626" stroke-width="2" fill="none" marker-end="url(#ahr)"/>
+    <text x="808" y="352" class="arrow-text">④ 사진 업로드</text>
+    <text x="808" y="378" class="arrow-text">boto3 · IAM 역할</text>
+    <!-- 브라우저 → S3 이미지 조회 -->
+    <path d="M100,140 C100,40 1035,30 1035,288" stroke="#15803d" stroke-width="2" stroke-dasharray="6 4" fill="none" marker-end="url(#ahg)"/>
+    <text x="560" y="34" class="arrow-text" style="fill:#15803d">⑤ 빵 사진 조회: 브라우저 → S3 직접 (HTTPS, 공개 읽기)</text>
+    <!-- GitHub → EC2 -->
+    <path d="M185,620 L283,620" stroke="#111" stroke-width="2" stroke-dasharray="4 3" fill="none" marker-end="url(#ah)"/>
+    <text x="190" y="606" class="arrow-text">⑥ git</text><text x="190" y="640" class="arrow-text">clone/pull</text>
+  </svg>
+</div>
+
+<table>
+  <tr><th style="width:150px">구성 요소</th><th>역할</th><th style="width:330px">선택 이유</th></tr>
+  <tr><td>Amazon EC2</td><td>Docker Compose로 web·api·db 컨테이너 3개 실행</td><td>수업에서 다룬 Compose 앱을 그대로 실행, 구성이 단순</td></tr>
+  <tr><td>보안 그룹</td><td>8080(웹), 22(SSH)만 허용. DB·API 포트는 외부 비공개</td><td>최소 포트만 공개</td></tr>
+  <tr><td>Nginx (web)</td><td>화면 제공, /api 요청을 Flask로 전달</td><td>정적 파일과 API를 한 주소(:8080)로 제공</td></tr>
+  <tr><td>Flask (api)</td><td>예약·대기열·취소·결제·관리 기능, S3 업로드</td><td>수업 예제와 같은 Python 백엔드</td></tr>
+  <tr><td>MySQL + 볼륨</td><td>빵·생산·대기·예약 데이터 저장</td><td>트랜잭션·행 잠금으로 동시 예약 정확성 보장, 볼륨으로 재시작 후 유지</td></tr>
+  <tr><td>Amazon S3</td><td>빵 사진 저장·제공</td><td>정적 파일 저장에 적합, 이미지 전송이 EC2를 거치지 않아 서버 부하 감소</td></tr>
+  <tr><td>IAM 역할</td><td>EC2(Flask)가 S3에 업로드할 권한</td><td>액세스 키를 코드·서버에 저장하지 않음</td></tr>
+  <tr><td>GitHub</td><td>소스 코드·README 관리, EC2 배포 시 clone/pull</td><td>버전 관리와 배포 경로 일원화</td></tr>
+  <tr><td>ELB·Auto Scaling (미적용)</td><td colspan="2">한 지점 규모라 EC2 1대로 충분하여 비용을 고려해 미적용. 확장 시 DB를 RDS로 분리한 뒤 ALB + Auto Scaling 그룹 적용 가능</td></tr>
+</table>
+</body>
+</html>
